@@ -259,6 +259,51 @@ tail -5 logs/nginx/error.log
 
 ---
 
+## 场景 9：SSH 能建立连接但立即断开
+
+- **环境**：阿里云 ECS / Ubuntu 22.04 / 安全组 / Xshell
+- **现象**：`ssh root@118.31.250.186` 显示 `Connection established`，紧接着 `Connection closed by foreign host`，没有出现登录提示
+- **定位过程**：
+
+```bash
+# 1. 先确认系统和 sshd 是否正常（用 Workbench 进，绕过 SSH）
+systemctl status ssh --no-pager | head -5
+# Active: active (running)
+ss -tlnp | grep ':22'
+# LISTEN 0 128 0.0.0.0:22 users:(("sshd",pid=844,fd=3))
+
+# 2. 是否刚重启过（重启窗口内连接会被拒）
+uptime -s
+# 2026-11-27 20:10:19
+
+# 3. 关键一步：认证日志里有没有这次连接的记录
+tail -30 /var/log/auth.log
+# 只看到 Workbench 的 100.104.113.x publickey 记录，
+# 完全没有我本地公网 IP 的任何记录
+```
+
+**判断**：`auth.log` 里没有这次连接 → 连接根本没到达 sshd，被挡在网络层。
+
+- **根因**：安全组 22 端口只放行了旧的家庭宽带 IP；宽带 IP 变化后，新 IP 被拒绝。Workbench 走阿里云内网（`100.104.0.0/16`），所以能连——两条路径不是一回事。
+- **修复**：控制台 → 安全组 → 入方向 → `SSH(22)` 的来源改成当前公网 IP（`x.x.x.x/32`）
+- **验证**：
+
+```bash
+ssh -vvv root@118.31.250.186
+# 能看到 SSH-2.0-OpenSSH_8.9p1 banner 和认证过程，正常登录
+```
+
+- **复盘**：
+  1. 先分清“有没有到 sshd”：`auth.log` 有记录 = 到过服务；无记录 = 网络层就挡了
+  2. Workbench 能连 ≠ 公网 22 正常，两条路径必须分开测
+  3. 动态 IP 环境别把安全组写死单个 IP：可放行一段、走跳板机、或用云助手
+  4. 重启后 9 个容器靠 `restart: unless-stopped` 自动恢复，用 `docker compose ps` 验证
+
+| 现象 | 含义 |
+| --- | --- |
+| 连接超时 | 安全组/防火墙丢包，SYN 没到 |
+| **连上后立即断开** | 被 sshd 之前的策略拦截（IP 白名单、限流），或系统正在启动 |
+| 提示密码错误 | 已经到 sshd，是认证问题 |
 ## 场景 21：CentOS 上正常的脚本，搬到 Ubuntu 后「关键服务」整段空白
 
 - **环境**：Ubuntu 22.04.5 / bash 5.1 / 脚本开头 `set -uo pipefail`
@@ -293,7 +338,6 @@ if systemctl cat "${unit}.service" >/dev/null 2>&1; then ... fi
 
 - [ ] 7. 内存不足触发 OOM Killer（`dmesg | grep -i 'killed process'`）
 - [ ] 8. load average 很高但 CPU 不高（IO 等待，`vmstat 1` 看 wa）
-- [ ] 9. SSH 连不上（防火墙 / sshd 状态 / 安全组 / 磁盘满导致无法登录）
 - [ ] 10. 忘记 root 密码（GRUB 单用户模式重置）
 - [ ] 11. inode 用尽（`df -i`，大量小文件）
 - [ ] 12. crontab 定时任务不执行（路径 / 权限 / 环境变量 / crond 状态）
