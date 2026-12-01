@@ -1,45 +1,37 @@
-&#x20;HEAD
-
-# ops-lab
-
-# Linux 运维实验与排障记录：部署、脚本、故障排查手册
-
 # ops-lab · Linux 运维实验与排障记录
 
 > 2026 届计算机专业毕业生的运维动手记录：每做一次部署或排障，就留下命令、输出和结论。
 > 目的不是收集教程，而是证明「我真的在服务器上跑过、错过、修好了」。
 
-* 环境：CentOS 7.9（阿里云 ECS 2C2G）+ 本地 VMware
-* 内容：LNMP 部署、Docker Compose 编排、MySQL 备份恢复、Prometheus 监控、故障场景定位与修复
-* 结构：`docs/` 看过程，`scripts/` 直接跑，`conf/` 是配置模板，`screenshots/` 是截图证据
+- **环境**：阿里云 ECS，Ubuntu 22.04.5，2 核 4G / 40G 盘，Docker 29.9 + Compose v5.6
+- **架构**：9 个容器 —— Nginx 反向代理 + SpringBoot 应用 + MySQL 8 + Redis + Prometheus / Alertmanager / node-exporter / Grafana
+- **内容**：容器化部署、监控告警、7 个真实故障的定位与修复记录
+- **结构**：`docs/` 看过程，`scripts/` 直接跑，`conf/` 是配置模板，`screenshots/` 是截图证据
+
+## 架构与端口
+
+| 容器 | 镜像 | 端口映射 | 说明 |
+| --- | --- | --- | --- |
+| stack-nginx | nginx:alpine | 8080 → 80 | 唯一对外入口，反代到 app |
+| stack-app | openjdk:17-jdk-slim | 容器内 8082 | SpringBoot 应用，不映射宿主机 |
+| stack-mysql | mysql:8.0 | 127.0.0.1:13306 → 3306 | 只绑本机，不暴露公网 |
+| stack-redis | redis:6.2 | 127.0.0.1:16379 → 6379 | 带密码与内存上限 |
+| stack-prometheus | prom/prometheus | 9090 | 抓取与规则判定 |
+| stack-alertmanager | prom/alertmanager | 127.0.0.1:9093 | 告警路由与去重 |
+| stack-node-exporter | prom/node-exporter | 127.0.0.1:9100 | 主机指标 |
+| stack-grafana | grafana/grafana | 3000 | 可视化面板 |
 
 ## 目录结构
 
-|目录|放什么|说明|
-|-|-|-|
-|`docs/`|实验记录、部署手册、排障手册|面试官主要看这里|
-|`scripts/`|Shell 运维脚本|能直接执行，带注释|
-|`conf/`|Nginx / MySQL / Redis / Prometheus 配置|脱敏后的模板|
-|`docker-compose.yml`|4 服务编排（Nginx + MySQL + Redis + 应用）|`docker compose up -d` 一键拉起|
-|`src/`|你自己的应用包（jar），不提交|已在 `.gitignore` 中忽略|
-|`screenshots/`|关键步骤截图|命名：`序号-场景-日期.png`|
-
-## 实验进度
-
-|#|实验|关键命令|记录|状态|
-|-|-|-|-|-|
-|1|系统初始化（用户、SSH、防火墙、时区）|`useradd` `sshd\_config` `firewall-cmd` `timedatectl`|[01-linux-basics](docs/01-linux-basics.md)|🚧 待补|
-|2|Nginx 部署 + 反向代理 + 路径分流|`nginx -t` `nginx -s reload` `ss -tlnp`|[02-nginx](docs/02-nginx.md)|🚧 待补|
-|3|MySQL 8.0 安装 + 备份恢复|`mysqldump` `mysql <`|[03-mysql](docs/03-mysql.md)|🚧 待补|
-|4|Redis 部署 + 常见故障|`redis-cli ping` `ss` `tail -f`|[04-redis](docs/04-redis.md)|🚧 待补|
-|5|Docker Compose 编排 4 个服务|`docker compose up -d` `docker logs`|[05-docker](docs/05-docker.md)|🚧 待补|
-|6|Prometheus + Grafana 监控告警|`node\_exporter` `promtool check`|[06-monitoring](docs/06-monitoring.md)|🚧 待补|
-|7|故障场景复现与定位（20 个）|见手册|[07-troubleshooting](docs/07-troubleshooting.md)|🚧 进行中|
-|8|项目部署手册（可直接交付）|见手册|[08-deploy-manual](docs/08-deploy-manual.md)|🚧 待补|
-
-> 状态标记：✅ 已完成并验证 / 🚧 进行中 / ⬜ 未开始。做完一个就把 🚧 改成 ✅，这是你每天的进度条。
-
-## 快速开始
+| 目录 | 放什么 | 说明 |
+| --- | --- | --- |
+| `docs/` | 实验记录、部署手册、排障手册 | 面试官主要看这里 |
+| `scripts/` | Shell 运维脚本 | 能直接执行，带注释 |
+| `conf/` | Nginx、Prometheus、Alertmanager 配置 | 脱敏后的模板 |
+| `app/` | 应用包（jar），不提交 | 已在 `.gitignore` 中忽略 |
+| `sql/` | 初始化 SQL | 11 张表 |
+| `docker-compose.yml` | 8 个服务编排 | `docker compose up -d` 一键拉起 |
+| `screenshots/` | 关键步骤截图 | 命名：`序号-场景-日期.png` |
 
 ## 从零重建（约 30 分钟）
 
@@ -63,7 +55,7 @@ docker compose ps
 # 5. 导入初始化数据（11 张表）
 docker compose exec -T mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" sky_take_out < sql/sky.sql
 
-# 6. 起应用与入口
+# 6. 起应用与入口/监控
 docker compose up -d app nginx prometheus alertmanager node-exporter grafana
 
 # 7. 验证
@@ -76,6 +68,7 @@ curl -s http://127.0.0.1:9090/-/healthy           # Prometheus is Healthy.
 
 > 应用包（`app/*.jar`）不在仓库中，需从原项目构建或单独上传。
 > 数据目录 `data/` 为 bind mount，`docker compose down` 不会丢数据。
+
 ## 常用脚本
 
 ```bash
