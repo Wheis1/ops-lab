@@ -41,21 +41,48 @@
 
 ## 快速开始
 
+## 从零重建（约 30 分钟）
+
+前置：一台 Ubuntu 22.04（2C4G 起）、已装 Docker 与 Compose。
+
 ```bash
-git clone https://github.com/<你的用户名>/ops-lab.git
+# 1. 拉代码
+git clone https://github.com/Wheis1/ops-lab.git
 cd ops-lab
 
-# 看机器健康状况（磁盘/内存/负载/端口）
-bash scripts/check\_health.sh
+# 2. 准备环境变量（复制模板后改成自己的密码）
+cp .env.example .env && chmod 600 .env
 
-# MySQL 逻辑备份（先配置好 \~/.my.cnf）
-bash scripts/backup\_mysql.sh
+# 3. 放应用包（jar 不进仓库，需单独上传）
+mkdir -p app && scp <本地>/sky.jar app/sky.jar
 
-# 清理 7 天前的日志（默认只打印，不删除）
-bash scripts/clean\_logs.sh --dry-run
+# 4. 先起依赖，等 healthy
+docker compose up -d mysql redis
+docker compose ps
 
-# 一键部署（模板，需按实际项目改路径与端口）
-bash scripts/deploy.sh
+# 5. 导入初始化数据（11 张表）
+docker compose exec -T mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" sky_take_out < sql/sky.sql
+
+# 6. 起应用与入口
+docker compose up -d app nginx prometheus alertmanager node-exporter grafana
+
+# 7. 验证
+curl -i http://127.0.0.1:8080/                    # 应返回应用 JSON 404
+curl -s -X POST http://127.0.0.1:8080/admin/employee/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"123456"}'   # 应返回 token
+curl -s http://127.0.0.1:9090/-/healthy           # Prometheus is Healthy.
+```
+
+> 应用包（`app/*.jar`）不在仓库中，需从原项目构建或单独上传。
+> 数据目录 `data/` 为 bind mount，`docker compose down` 不会丢数据。
+## 常用脚本
+
+```bash
+bash scripts/check_health.sh          # 体检：磁盘/内存/负载/端口/服务
+bash scripts/backup_mysql.sh          # MySQL 逻辑备份（先配好 ~/.my.cnf）
+bash scripts/clean_logs.sh --dry-run  # 清理 7 天前日志（默认只预览，不删）
+bash scripts/deploy.sh                # 一键部署模板（按项目改路径与端口）
 ```
 
 ## 写文档的约定
@@ -65,12 +92,17 @@ bash scripts/deploy.sh
 3. 截图命名 `序号-场景-日期.png`，例如 `03-disk-full-20261024.png`。
 4. **不提交**密码、密钥、真实公网 IP、公司内部信息；IP 用 `192.0.2.10` 这类文档地址占位。
 
-## 本周待办
+## 进度与待办
 
-* \[ ] 补齐 `docs/07-troubleshooting.md` 的场景 6-20
-* \[ ] 每个已完成的场景补 1 张截图
-* \[ ] `scripts/` 四个脚本在本机跑通一次
-* \[ ] 录一段 2 分钟演示（部署 + 排障各 1 分钟）
-
-&#x20;85bbdf1 (init: first commit)
-
+| 场景 | 状态 |
+| --- | --- |
+| 1 磁盘写满（root 保留块 / deleted 句柄 / logrotate） | ✅ |
+| 2 端口被占用（docker-proxy 定位） | ✅ |
+| 3 Nginx 起不来（语法错 vs 端口占用） | ✅ |
+| 4 MySQL 1045/1698 + 备份恢复 | ✅ |
+| 9 SSH 连接被安全组拦截 | ✅ |
+| 13 Nginx 502（113 vs 111） | ✅ |
+| 21 脚本跨发行版（pipefail + SIGPIPE） | ✅ |
+| 6 Redis 连接被拒 | ⬜ 待补 |
+| 5 CPU 飙高定位 | ⬜ 待补 |
+| 2 分钟演示视频（部署 + 排障） | ⬜ 待办 |
