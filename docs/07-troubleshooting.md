@@ -185,31 +185,44 @@ mysql -uroot -e "SHOW GRANTS FOR 'app'@'localhost';"
 ![备份恢复前后 checksum 一致](../screenshots/09-mysql-backup-restore-20261029.png)
 ---
 
-## 场景 5：Redis 报 Connection refused
+## 场景 5：Redis 停掉后连接失败（依赖不可用被"隐藏"）
 
-- **环境**：Redis 6.x
-- **现象**：应用报 `RedisConnectionFailureException: Connection refused`
+- **环境**：Docker Compose / redis:6.2 / SpringBoot 2.7 应用
+- **现象**：停掉 redis 容器后，应用进程没有任何报错，日志也没有异常；只有真正读缓存的业务接口返回 500
 - **定位过程**：
 
 ```bash
-ss -tlnp | grep 6379          # 没有任何输出 = 服务没起
-systemctl status redis -l --no-pager
-tail -n 50 /var/log/redis/redis.log
+# 1. 正常基线
+docker compose exec redis redis-cli -a 'Redis@12345' ping
+# PONG
 
-# 端口通不通（从应用机器上测）
-nc -zv 10.0.0.12 6379
+# 2. 停掉依赖
+docker compose stop redis
 
-# 若本机能连、远端不能连：看 bind 与保护模式
-grep -E '^(bind|protected-mode|requirepass)' /etc/redis.conf
+# 3. 从应用容器视角验证网络（容器间走服务名 + 容器端口 6379，不是宿主机 16379）
+docker compose exec app sh -c 'timeout 3 bash -c "</dev/tcp/redis/6379" || echo "连接失败"'
+# 连接失败
 
-# 再看防火墙
-firewall-cmd --list-ports
+# 4. 有业务请求才暴露：读缓存的店铺状态接口
+curl -s -o /dev/null -w 'HTTP:%{http_code}\n' http://127.0.0.1:8080/user/shop/status
+# HTTP:500（Redis 正常时该接口返回 200）
+
+# 5. 恢复
+docker compose start redis
+docker compose exec redis redis-cli -a 'Redis@12345' ping
+# PONG
+curl -s -o /dev/null -w 'HTTP:%{http_code}\n' http://127.0.0.1:8080/user/shop/status
+# HTTP:200
 ```
 
-- **根因**：redis.conf 里 `bind 127.0.0.1` + `protected-mode yes`，只允许本机访问；应用在另一台机器上，所以被拒
-- **修复**：`bind 0.0.0.0`（或内网 IP）+ 设置 `requirepass` + 防火墙只放行应用机器 IP，然后 `systemctl restart redis`
-- **验证**：`redis-cli -h 10.0.0.12 -a '密码' ping` 返回 PONG；`nc -zv` 通
-- **复盘**：Redis 绝不能裸奔在公网；改配置后必须两端都验证（本机 + 应用机）
+- **根因**：Redis 容器停止，容器网络里 `redis:6379` 不可达；应用侧连接池**懒加载**，无请求时不建立连接，所以进程和日志都"看起来正常"
+- **修复**：启动 Redis 容器；生产环境必须给依赖配 `healthcheck` + `restart` 策略
+- **验证**：`redis-cli ping` 返回 PONG，业务接口恢复 200
+- **复盘**：
+  1. **依赖挂了，应用可能"看起来活着"**：必须用真实业务请求验证，只看进程/端口会漏判
+  2. 健康检查要探依赖本身（`redis-cli ping`），只探 TCP 端口不够
+  3. 最直观的证据链是三次对比：**故障前 200 → 停依赖后 500 → 恢复后 200**
+  4. 容器间访问用「服务名 + 容器端口（6379）」，与宿主机映射的 16379 无关
 
 ---
 
